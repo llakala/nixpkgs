@@ -795,13 +795,6 @@ let
       ) (functionArgs f)
     );
 
-  # Push down the properties of a definition's value. In the common case
-  # of no property to push down, the definition is reused as-is.
-  pushDownDefinitions = concatMap (
-    { file, value }@def:
-    if value ? _type then map (value: { inherit file value; }) (pushDownProperties value) else [ def ]
-  );
-
   /**
     Merge a list of modules.  This will recurse over the option
     declarations in all modules, combining them into a single set.
@@ -837,22 +830,42 @@ let
   mergeModules =
     prefix: modules:
     mergeModules' prefix modules (
-      concatMap (
-        { _file, config, ... }:
-        # Fast path for the common case of no property to push down.
-        if config ? _type then
-          map (value: {
-            file = _file;
-            inherit value;
-          }) (pushDownProperties config)
-        else
-          [
-            {
-              file = _file;
-              value = config;
-            }
-          ]
-      ) modules
+      zipAttrs (
+        concatMap (
+          { _file, config, ... }:
+          # Fast path for the common case of no property to push down.
+          if config ? _type then
+            map (
+              config:
+              if isAttrs config then
+                mapAttrs (n: v: {
+                  file = _file;
+                  value = v;
+                }) config
+              else
+                throw (
+                  messages.non_attrs_config {
+                    file = _file;
+                    inherit prefix config;
+                  }
+                )
+            ) (pushDownProperties config)
+          else if isAttrs config then
+            [
+              (mapAttrs (n: v: {
+                file = _file;
+                value = v;
+              }) config)
+            ]
+          else
+            throw (
+              messages.non_attrs_config {
+                file = _file;
+                inherit prefix config;
+              }
+            )
+        ) modules
+      )
     );
 
   mergeModules' =
@@ -877,7 +890,7 @@ let
             };
           };
     in
-    prefix: modules: configs:
+    prefix: modules: rawDefinitionsByName:
     let
       # an attrset 'name' => results from all submodules that declare ‘name’.
       resultsByName =
@@ -930,7 +943,45 @@ let
                 let
                   # The definitions of 'name' with properties pushed down one level.
                   nested = mergeModules' loc decls (
-                    if rawDefinitionsByName ? ${name} then pushDownDefinitions rawDefinitionsByName.${name} else [ ]
+                    if rawDefinitionsByName ? ${name} then
+                      # configs -> rawDefinitionsByName for the subattrs
+                      zipAttrs (
+                        concatMap (
+                          { file, value }:
+                          if value ? _type then
+                            map (
+                              value:
+                              if isAttrs value then
+                                mapAttrs (n: v: {
+                                  inherit file;
+                                  value = v;
+                                }) value
+                              else
+                                throw (
+                                  messages.non_attrs_config {
+                                    inherit file prefix;
+                                    config = value;
+                                  }
+                                )
+                            ) (pushDownProperties value)
+                          else if isAttrs value then
+                            [
+                              (mapAttrs (n: v: {
+                                inherit file;
+                                value = v;
+                              }) value)
+                            ]
+                          else
+                            throw (
+                              messages.non_attrs_config {
+                                inherit file prefix;
+                                config = value;
+                              }
+                            )
+                        ) rawDefinitionsByName.${name}
+                      )
+                    else
+                      { }
                   );
                 in
                 {
@@ -993,31 +1044,12 @@ let
                 }) options
             ) modules
           );
-
-      # extract the definitions for each loc
-      rawDefinitionsByName = zipAttrs (
-        map (
-          { file, value }:
-          if isAttrs value then
-            mapAttrs (n: v: {
-              inherit file;
-              value = v;
-            }) value
-          else
-            throw (
-              messages.non_attrs_config {
-                inherit file prefix;
-                config = value;
-              }
-            )
-        ) configs
-      );
     in
     {
       matchedOptions = mapAttrs (n: v: v.matchedOptions) resultsByName;
 
       unmatchedDefns =
-        if configs == [ ] then
+        if rawDefinitionsByName == { } then
           # When no config values exist, there can be no unmatched config, so
           # we short circuit and avoid evaluating more _options_ than necessary.
           [ ]
