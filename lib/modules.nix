@@ -1193,18 +1193,24 @@ let
               file = _file;
               # Inlined `mkOptionDefault options.default`, since this is an
               # extremely hot function
-              value = {
-                _type = "override";
-                priority = mkOptionDefaultPrio;
-                content = options.default;
-              };
+              value =
+                if defs == [ ] then
+                  opt.default
+                else
+                  {
+                    _type = "override";
+                    priority = mkOptionDefaultPrio;
+                    content = options.default;
+                  };
             }
           ]
           ++ defs
         else
           defs;
       res =
-        if options.readOnly or false && length defs' > 1 then
+        if defs == [ ] && opt ? default then
+          mergeDefaultDefinition loc opt.type defs'
+        else if opt.readOnly or false && length defs' > 1 then
           throwReadOnly loc type defs'
         else
           mergeDefinitions loc type defs';
@@ -1271,11 +1277,15 @@ let
               file = head opt.declarations;
               # Inlined `mkOptionDefault opt.default`, since this is an
               # extremely hot function
-              value = {
-                _type = "override";
-                priority = mkOptionDefaultPrio;
-                content = opt.default;
-              };
+              value =
+                if defs == [ ] then
+                  opt.default
+                else
+                  {
+                    _type = "override";
+                    priority = mkOptionDefaultPrio;
+                    content = opt.default;
+                  };
             }
           ]
           ++ defs
@@ -1284,7 +1294,9 @@ let
 
       # Handle properties, check types, and merge everything together.
       res =
-        if opt.readOnly or false && length defs' > 1 then
+        if defs == [ ] && opt ? default then
+          mergeDefaultDefinition loc opt.type defs'
+        else if opt.readOnly or false && length defs' > 1 then
           throwReadOnly loc opt.type defs'
         else
           mergeDefinitions loc opt.type defs';
@@ -1347,8 +1359,13 @@ let
       versions, if one Nixpkgs is between 83fed2e6..58696117 (Aug 28 - Oct 28 2025)
     '';
 
+  mergeDefinitions = mergeDefinitions' defaultOverridePriority;
+  # By calling this function when the only definition is the default, we can
+  # avoid making an mkOverride call, and still fallback to the correct priority
+  mergeDefaultDefinition = mergeDefinitions' mkOptionDefaultPrio;
+
   # Merge definitions of a value of a given type.
-  mergeDefinitions =
+  mergeDefinitions' =
     let
       normalizeDefs = concatMap (
         { file, value, ... }@def:
@@ -1371,6 +1388,10 @@ let
         )
       );
     in
+    fallbackPriority:
+    let
+      filterOverrides = filterOverrides' fallbackPriority;
+    in
     loc: type: defs: rec {
       defsFinal' =
         # Fast path: the overwhelming majority of options have exactly one
@@ -1387,12 +1408,12 @@ let
         then
           {
             values = defs;
-            highestPrio = defaultOverridePriority;
+            highestPrio = fallbackPriority;
           }
         else
           let
             # Process mkOverride properties.
-            defsFiltered = filterOverrides' (normalizeDefs defs);
+            defsFiltered = filterOverrides (normalizeDefs defs);
           in
           {
             values =
@@ -1603,13 +1624,14 @@ let
 
     : 1\. Function argument
   */
-  filterOverrides = defs: (filterOverrides' defs).values;
+  filterOverrides = defs: (filterOverrides' defaultOverridePriority defs).values;
 
   filterOverrides' =
+    fallbackPriority:
     let
       getPrio =
         { value, ... }:
-        if value._type or null == "override" then value.priority else defaultOverridePriority;
+        if value._type or null == "override" then value.priority else fallbackPriority;
 
       strip =
         { value, file, ... }@def:
