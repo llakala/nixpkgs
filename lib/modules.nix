@@ -1607,24 +1607,11 @@ let
 
   filterOverrides' =
     let
-      getPrio =
-        { value, ... }:
-        if value._type or null == "override" then value.priority else defaultOverridePriority;
-
-      strip =
-        { value, file, ... }@def:
-        if value._type or null == "override" then
-          {
-            inherit file;
-            value = value.content;
-          }
-        else
-          def;
-
       getMinPrio = foldl' (
-        prev: def:
+        prev:
+        { value, ... }:
         let
-          prio = getPrio def;
+          prio = if value._type or null == "override" then value.priority else defaultOverridePriority;
         in
         if prio < prev then prio else prev
       ) 9999;
@@ -1632,16 +1619,46 @@ let
     defs:
     # Optimize for the singleton case, equivalent to the `else` clause.
     if length defs == 1 then
-      {
-        values = map strip defs;
-        highestPrio = getPrio (head defs);
-      }
+      let
+        def = head defs;
+      in
+      if def.value._type or null == "override" then
+        {
+          values = [
+            {
+              file = def.file;
+              value = def.value.content;
+            }
+          ];
+          highestPrio = def.value.priority;
+        }
+      else
+        {
+          values = defs;
+          highestPrio = defaultOverridePriority;
+        }
     else
       let
         highestPrio = getMinPrio defs;
       in
       {
-        values = concatMap (def: if getPrio def == highestPrio then [ (strip def) ] else [ ]) defs;
+        values = concatMap (
+          { value, file }@def:
+          if value._type or null == "override" then
+            if value.priority == highestPrio then
+              [
+                {
+                  file = file;
+                  value = value.content;
+                }
+              ]
+            else
+              [ ]
+          else if highestPrio == defaultOverridePriority then
+            [ def ]
+          else
+            [ ]
+        ) defs;
         inherit highestPrio;
       };
 
